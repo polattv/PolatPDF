@@ -344,9 +344,18 @@ class Uygulama:
         t.bind("<Configure>", self.ortala)  # pencere büyüyünce / tam ekranda yeniden ortala
         t.bind("<MouseWheel>", self.tekerlek_)
         t.bind("<Button-3>", self.tuval_menusu)
-        t.bind("<ButtonPress-2>", self.orta_bas)
-        t.bind("<B2-Motion>", lambda e: t.scan_dragto(e.x, e.y, gain=1))
-        t.bind("<ButtonRelease-2>", lambda e: t.config(cursor=self.orta_imlec))
+        # orta tuşla otomatik kaydırma: açıkken tıklama/tuş yalnızca durdurur, diğer bağlardan önce yakalanır
+        self.oto = None
+        self.oto_isaret = tk.Label(sag, text="▲\n●\n▼", font=("Segoe UI", 7), bg=tema.YUZEY, fg=tema.YAZI,
+                                   bd=1, relief="solid", padx=5, pady=1)
+        t.bindtags(("OtoKaydirma",) + t.bindtags())
+        for olay in ("<Button>", "<Key>"):
+            t.bind_class("OtoKaydirma", olay, lambda e: self.oto_dur() and "break")
+        for olay in ("<MouseWheel>", "<FocusOut>"):
+            t.bind_class("OtoKaydirma", olay, lambda e: self.oto_dur() and None)
+        t.bind_class("OtoKaydirma", "<Motion>", lambda e: "break" if self.oto else None)
+        t.bind("<ButtonPress-2>", self.oto_basla)
+        t.bind("<ButtonRelease-2>", self.oto_birak)
         t.bind("<Control-MouseWheel>", lambda e: self.yakinlas(1.1 if e.delta > 0 else 1 / 1.1))
         k.bind("<MouseWheel>", lambda e: k.yview_scroll(-1 if e.delta > 0 else 1, "units"))
         k.bind("<ButtonPress-1>", self.kucuk_bas)
@@ -1065,11 +1074,55 @@ class Uygulama:
             self.tekerlek -= n * 120
             self.kaydir(-n)
 
-    def orta_bas(self, e):
-        """Orta tuş basılıyken sayfa fareyle birlikte kayar (tutup sürükleme)."""
-        self.orta_imlec = self.tuval.cget("cursor")
-        self.tuval.scan_mark(e.x, e.y)
-        self.tuval.config(cursor="fleur")
+    def oto_basla(self, e):
+        """Orta tuş: Adobe'deki gibi otomatik kaydırma. Fare işaretten uzaklaştıkça sayfa o yöne hızlanarak akar."""
+        if not self.doc:
+            return
+        t = self.tuval
+        t.focus_set()
+        t.grab_set()  # fare panellerin üstüne gitse de tıklama kaydırmayı durdursun
+        self.oto = {"y": e.y_root, "imlec": t.cget("cursor"), "an": time.monotonic(), "kalan": 0}
+        self.oto_isaret.place(in_=t, x=e.x, y=e.y, anchor="center")
+        self.oto_adim()
+
+    def oto_uzaklik(self):
+        """Farenin işarete dikey uzaklığı (aşağı +); işaretin hemen çevresi 0 sayılır."""
+        d = self.tuval.winfo_pointery() - self.oto["y"]
+        return math.copysign(max(0, abs(d) - 12), d)
+
+    def oto_adim(self):
+        o, t = self.oto, self.tuval
+        if not o:
+            return
+        d, simdi = self.oto_uzaklik(), time.monotonic()
+        t.config(cursor="sb_down_arrow" if d > 0 else "sb_up_arrow" if d < 0 else "sb_v_double_arrow")
+        # hız piksel/saniye; süre sınırı: ağır sayfa çizilirken geçen zaman sonradan sıçrama yapmasın
+        o["kalan"] += math.copysign(abs(d) ** 1.5, d) * min(simdi - o["an"], 0.1)
+        o["an"], px = simdi, int(o["kalan"])
+        o["kalan"] -= px
+        ust, alt = t.yview()
+        if px and not self.surekli and (alt >= 1 if px > 0 else ust <= 0):  # tek sayfa: sonraki/önceki sayfaya geç
+            if simdi - self.son_gecis > 1:  # ekrana sığan sayfalar okunamadan akıp gitmesin
+                self.kaydir(1 if px > 0 else -1)
+        elif px:
+            t.scan_mark(0, 0)
+            t.scan_dragto(0, -px, gain=1)
+        o["is"] = self.pen.after(15, self.oto_adim)
+
+    def oto_birak(self, e):
+        if self.oto and self.oto_uzaklik():  # basılı tutup kaydırdıysa bırakınca dursun; tek tıklamada sürsün
+            self.oto_dur()
+
+    def oto_dur(self):
+        """Otomatik kaydırmayı durdurur; çalışıyor idiyse True döner."""
+        if not self.oto:
+            return False
+        self.pen.after_cancel(self.oto["is"])
+        self.tuval.config(cursor=self.oto["imlec"])
+        self.oto = None
+        self.oto_isaret.place_forget()
+        self.tuval.grab_release()
+        return True
 
     def kaydir(self, adim):
         """Aşağı/yukarı kaydırır; sayfanın sonuna (başına) gelince sonraki (önceki) sayfaya geçer."""
