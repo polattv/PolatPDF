@@ -344,6 +344,9 @@ class Uygulama:
         t.bind("<Configure>", self.ortala)  # pencere büyüyünce / tam ekranda yeniden ortala
         t.bind("<MouseWheel>", self.tekerlek_)
         t.bind("<Button-3>", self.tuval_menusu)
+        t.bind("<ButtonPress-2>", self.orta_bas)
+        t.bind("<B2-Motion>", lambda e: t.scan_dragto(e.x, e.y, gain=1))
+        t.bind("<ButtonRelease-2>", lambda e: t.config(cursor=self.orta_imlec))
         t.bind("<Control-MouseWheel>", lambda e: self.yakinlas(1.1 if e.delta > 0 else 1 / 1.1))
         k.bind("<MouseWheel>", lambda e: k.yview_scroll(-1 if e.delta > 0 else 1, "units"))
         k.bind("<ButtonPress-1>", self.kucuk_bas)
@@ -1061,6 +1064,12 @@ class Uygulama:
         if n:
             self.tekerlek -= n * 120
             self.kaydir(-n)
+
+    def orta_bas(self, e):
+        """Orta tuş basılıyken sayfa fareyle birlikte kayar (tutup sürükleme)."""
+        self.orta_imlec = self.tuval.cget("cursor")
+        self.tuval.scan_mark(e.x, e.y)
+        self.tuval.config(cursor="fleur")
 
     def kaydir(self, adim):
         """Aşağı/yukarı kaydırır; sayfanın sonuna (başına) gelince sonraki (önceki) sayfaya geçer."""
