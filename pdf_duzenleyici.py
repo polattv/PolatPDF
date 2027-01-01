@@ -122,11 +122,14 @@ class Uygulama:
             self.pen.dnd_bind("<<Drop>>", lambda e: self.ac(self.pen.tk.splitlist(e.data)[0]))
         except Exception:  # kütüphane yoksa sürükle-bırak olmadan çalışır
             self.pen = tk.Tk()
+        self.oto, self.gosterilen_hatalar = None, set()
+        self.pen.report_callback_exception = self.beklenmeyen_hata
         tema.uygula(self.pen)  # bileşenlerden önce: varsayılan renkler hepsine geçsin
         self.pen.title(tema.AD)
         self.pen.geometry("1280x880")
         self.doc = self.yol = self.sifre = None
         self.sayfa, self.zoom, self.img = 0, 1.3, None
+        self.imza_onayli = False  # e-imzalı belgeyi kaydetme uyarısı onaylandı
         self.secili_sayfalar, self.ustune_onayli = set(), False  # küçük resimlerde Ctrl/Shift ile seçilenler
         self.mesgul = False  # arka plan işi belgeyi kullanırken True: ana pencere belgeye dokunmaz
         # sürekli görünüm: sayfalar alt alta; ustler[i] sayfanın tuvaldeki üst kenarı, ust o anki sayfanınki
@@ -158,6 +161,22 @@ class Uygulama:
         if ilk_dosya:
             self.pen.after(100, lambda: self.ac(ilk_dosya, acilis=True))
         self.pen.after(1500, self.acilista_denetle)
+
+    def beklenmeyen_hata(self, tur, hata, iz):
+        """Yakalanmamış hata: konsol olmadığı için pencerede gösterilir (aynısı bir kez), ayrıntısı dosyaya yazılır."""
+        import traceback
+        try:
+            os.makedirs(AYAR_KLASORU, exist_ok=True)
+            with open(os.path.join(AYAR_KLASORU, "son_hata.txt"), "w", encoding="utf-8") as f:
+                f.write("".join(traceback.format_exception(tur, hata, iz)))
+        except OSError:
+            pass
+        yazi = f"{tur.__name__}: {hata}"
+        if issubclass(tur, tk.TclError) or yazi in self.gosterilen_hatalar:  # TclError: kapanan pencere vb., zararsız
+            return
+        self.gosterilen_hatalar.add(yazi)
+        self.oto_dur()  # fare kilidi kalmasın
+        messagebox.showerror("Beklenmeyen hata", f"İşlem tamamlanamadı.\n\n{yazi}")
 
     # ---------- arayüz ----------
     def arayuzu_kur(self):
@@ -345,7 +364,6 @@ class Uygulama:
         t.bind("<MouseWheel>", self.tekerlek_)
         t.bind("<Button-3>", self.tuval_menusu)
         # orta tuşla otomatik kaydırma: açıkken tıklama/tuş yalnızca durdurur, diğer bağlardan önce yakalanır
-        self.oto = None
         self.oto_isaret = tk.Label(sag, text="▲\n●\n▼", font=("Segoe UI", 7), bg=tema.YUZEY, fg=tema.YAZI,
                                    bd=1, relief="solid", padx=5, pady=1)
         t.bindtags(("OtoKaydirma",) + t.bindtags())
@@ -366,7 +384,6 @@ class Uygulama:
                        "<Control-o>": lambda e: self.ac(), "<Control-s>": lambda e: self.kaydet(),
                        "<Control-z>": lambda e: self.geri_al(), "<Control-y>": lambda e: self.ileri_al(),
                        "<Control-c>": lambda e: self.kopyala(), "<Control-v>": lambda e: self.yapistir(),
-                       "<Control-C>": lambda e: self.kopyala(), "<Control-V>": lambda e: self.yapistir(),  # Caps Lock
                        "<Control-p>": lambda e: self.yazdir_penceresi(),
                        "<Control-Left>": lambda e: self.klavyeyle_dondur(-1),
                        "<Control-Right>": lambda e: self.klavyeyle_dondur(1),
@@ -386,6 +403,9 @@ class Uygulama:
                        self.secimi_birak() if self.secili else self.mod and self.mod_sec(self.mod)
                        }.items():
             p.bind(tus, f)
+            harf = tus[-2]
+            if tus.startswith("<Control-") and tus[-3] == "-" and harf.isalpha():  # Caps Lock açıkken harf ters gelir
+                p.bind(tus[:-2] + harf.swapcase() + ">", f)
         p.protocol("WM_DELETE_WINDOW", self.kapat)
 
     def panel_kur(self, ana):
@@ -770,6 +790,7 @@ class Uygulama:
             islem()
         except Exception as e:
             self.geri_yukle(once)  # yarım kalan işlem belgeyi bozmasın
+            self.ciz()  # sürüklenen seçim çerçevesi ekranda kalmasın
             messagebox.showerror("Hata", str(e))
             return False
         self.gecmis.append(once)
@@ -882,7 +903,7 @@ class Uygulama:
             self.doc.close()
         self.doc, self.yol, self.sifre, self.sayfa, self.degisti = doc, yol, sifre, 0, False
         self.gecmis, self.ileri, self.bulunan = [], [], []
-        self.secili_sayfalar, self.ustune_onayli = set(), False
+        self.secili_sayfalar, self.ustune_onayli, self.imza_onayli = set(), False, False
         son_acilana_ekle(yol)
         belge_kaydet(yol, self.pencere_kimligi())
         self.ciz()
@@ -903,6 +924,13 @@ class Uygulama:
 
     def kaydet_yola(self, yol, **ayar):
         """ayar: şifre koy/kaldır için pi.sifre_ayari(...) — kayıttan sonra belge yeni şifresiyle açılır."""
+        if pi.imzali_mi(self.doc) and not self.imza_onayli:
+            if not messagebox.askyesno(
+                    "E-imzalı belge", "Bu belge e-imzalı. Kaydedilen dosyada imza GEÇERSİZ olur.\n\n"
+                    f"Kaydedilecek dosya:\n{yol}\n\nİmzalı aslı korumak için Hayır deyip “Farklı kaydet” ile başka bir ad "
+                    "seçin.\n\nYine de kaydedilsin mi?", icon="warning", default="no"):
+                return False
+            self.imza_onayli = True
         yeni_sifre = ayar.get("user_pw") if "encryption" in ayar else self.sifre
         try:
             self.doc = pi.kaydet_ve_ac(self.doc, yol, yeni_sifre, **ayar)
@@ -912,6 +940,9 @@ class Uygulama:
             messagebox.showerror("Kaydedilemedi", str(e))
             return False
         except Exception as e:
+            if not self.doc.is_closed:  # yarım kayıt belgenin iç numaralarını değiştirmiş olabilir: temiz kopyayla sür
+                self.geri_yukle(pi.anlik_goruntu(self.doc))
+                self.ciz()
             messagebox.showerror("Kaydedilemedi", f"{e}\n\nDosya değiştirilmedi.")
             return False
         if "encryption" in ayar:  # geri al kopyaları eski şifre durumunda: geri alıp kaydetmek şifreyi bozardı
@@ -1117,7 +1148,8 @@ class Uygulama:
         """Otomatik kaydırmayı durdurur; çalışıyor idiyse True döner."""
         if not self.oto:
             return False
-        self.pen.after_cancel(self.oto["is"])
+        if "is" in self.oto:
+            self.pen.after_cancel(self.oto["is"])
         self.tuval.config(cursor=self.oto["imlec"])
         self.oto = None
         self.oto_isaret.place_forget()
@@ -1636,6 +1668,11 @@ class Uygulama:
             return
         ad = os.path.splitext(os.path.basename(self.yol))[0]
         secili = sorted(self.secili_sayfalar)
+        var = [f for f in (os.path.join(klasor, f"{ad}_{i + 1}.{bicim}")
+                           for i in pi.hedef_listesi(self.doc.page_count, secili)) if os.path.exists(f)]
+        if var and not messagebox.askyesno("Üstüne yazılsın mı?", f"{len(var)} dosya zaten var, örneğin:\n"
+                                           f"{os.path.basename(var[0])}\n\nÜstüne yazılsın mı?"):
+            return
         yollar = self.arkaplanda("Resimler kaydediliyor…",
                                  lambda: pi.resimlere(self.doc, klasor, ad, bicim, 150, secili))
         if yollar and messagebox.askyesno("Kaydedildi", f"{len(yollar)} resim kaydedildi.\n\nKlasör açılsın mı?"):
@@ -2847,18 +2884,27 @@ class Uygulama:
             return
         metin = simpledialog.askstring("Her yerde karart", "Karartılacak yazı (ör. TC kimlik no, IBAN, ad):",
                                        initialvalue=self.arama.get().strip(), parent=self.pen)
-        if not metin:
+        if not metin or not metin.strip():
             return
-        n = len(pi.ara(self.doc, metin))
-        if not n:
-            return messagebox.showinfo("Bulunamadı", f"“{metin}” belgede bulunamadı.")
+        metin = metin.strip()
+        n, g = len(pi.ara(self.doc, metin)), pi.gizli_yerler(self.doc, metin)
+        taranmis = sum(map(pi.taranmis_mi, self.doc))
+        uyari = (f"\n\n{taranmis} sayfa taranmış (resim): oralarda yazı ARANAMADI. Önce “Yazı tanı (OCR)” yapın ya da "
+                 "Karart aracıyla elle karartın." if taranmis else "")
+        yerler = [f"{k} {ad}" for k, ad in (
+            (n, "yerde sayfada (karartılır)"), (len(g["notlar"]), "not / işaret (silinir)"),
+            (len(g["alanlar"]), "form alanı (silinir)"), (len(g["yer_imleri"]), "yer imi (başlıkta ■■■ olur)"),
+            (len(g["bilgi"]) + g["xmp"], "belge bilgisi (silinir)")) if k]
+        if not yerler:
+            return messagebox.showinfo("Bulunamadı", f"“{metin}” belgede bulunamadı.{uyari}")
         if not messagebox.askyesno(
-                "Karart", f"“{metin}” {n} yerde bulundu. Hepsi KALICI olarak karartılsın mı?\n\n"
+                "Karart", f"“{metin}” bulundu:\n• " + "\n• ".join(yerler) + "\n\nHepsi KALICI olarak silinsin mi?"
+                f"{uyari}\n\n"
                 "Dikkat: arama Türkçe büyük/küçük harf eşlerini (İ/i, I/ı) her zaman yakalamaz. "
                 "Farklı yazılışları da ayrıca arayın.", icon="warning"):
             return
         if self.degisiklik(lambda: pi.metni_karart(self.doc, metin), sayfalar=True):
-            self.bilgi(f"“{metin}” {n} yerde karartıldı.")
+            self.bilgi(f"“{metin}” karartıldı: " + ", ".join(yerler))
 
     def not_penceresi(self, s, nokta):
         a = pi.not_bul(s, nokta)

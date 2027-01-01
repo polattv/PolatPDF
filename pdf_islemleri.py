@@ -1,5 +1,5 @@
 """PDF işleri — arayüzden bağımsız, test edilebilir. Test: python pdf_islemleri.py"""
-import difflib, math, os, sys, tempfile
+import difflib, functools, math, os, re, sys, tempfile, unicodedata
 import pymupdf
 
 YAZI_TIPI = r"C:\Windows\Fonts\arial.ttf"  # yerleşik helv ş ğ ı İ çizemiyor
@@ -24,6 +24,7 @@ def noktadan(page, x, y):
 
 def yazi_ekle(page, rect, metin, boyut=11, renk=(0, 0, 0), hiza=0):
     """Metni kutuya yazar; sığmazsa yazıyı küçülterek dener. Yazılan boyutu döner, sığmazsa None."""
+    harf_denetle(metin)
     while boyut >= 5:
         kalan = page.insert_textbox(rect, metin, fontsize=boyut, fontname=YAZI_ADI, fontfile=YAZI_TIPI,
                                     color=renk, rotate=page.rotation, align=hiza)
@@ -51,6 +52,32 @@ def benzer_font(ad, bayrak):
     dosya = aile[kalin + 2 * italik]
     yol = os.path.join(FONT_KLASORU, dosya + ".ttf")
     return (dosya, yol) if os.path.exists(yol) else (YAZI_ADI, YAZI_TIPI)
+
+
+@functools.lru_cache(maxsize=None)
+def _font(yol):
+    return pymupdf.Font(fontfile=yol)
+
+
+def harf_denetle(metin, yol=YAZI_TIPI):
+    """Yazı tipinde olmayan harf (Çince, özel simge) varsa ValueError: yazılsa yerinde boşluk kalırdı."""
+    eksik = sorted({c for c in metin if unicodedata.category(c) not in ("Zs", "Cc") and not _font(yol).has_glyph(ord(c))})
+    if eksik:
+        raise ValueError(f"Bu yazıdaki bazı harfler yazılamıyor: {' '.join(eksik[:10])}\n\nYazı kaybolmasın diye "
+                         "işlem yapılmadı.")
+
+
+def satirlari_denetle(satir_listesi):
+    for l in satir_listesi:
+        for sp in l["spans"]:
+            harf_denetle(sp["text"], benzer_font(sp["font"], sp["flags"])[1])
+
+
+def gorunmez_denetle(satir_listesi):
+    """OCR'ın görünmez yazısı taşınınca/değişince görünür olur, taramadaki asıl yazı da yerinde kalır: izin verme."""
+    if any(sp.get("alpha") == 0 and sp["text"].strip() for l in satir_listesi for sp in l["spans"]):
+        raise ValueError("Bu sayfa taranmış: gördüğünüz yazı resmin parçası, taşınamaz ve düzenlenemez.\n\n"
+                         "“Beyazla + yaz” aracını kullanın.")
 
 
 def satirlar(page):
@@ -99,8 +126,25 @@ def yeni_parcalar(l, yeni):
     return [tuple(p) for p in parcalar]
 
 
+def _karartma_uygula(page, rects, fill, **ayar):
+    """Verilen kutuları siler. Sayfada başka programda konmuş, henüz onaylanmamış karartma işaretleri varsa onlar
+    uygulanmaz, olduğu gibi kalır (apply_redactions hepsini uygulardı: o sırada türleri geçici değiştirilir)."""
+    doc = page.parent
+    bekleyen = [a.xref for a in page.annots(types=[pymupdf.PDF_ANNOT_REDACT])]
+    for x in bekleyen:
+        doc.xref_set_key(x, "Subtype", "/Square")
+    try:
+        for r in rects:
+            page.add_redact_annot(r, fill=fill)
+        page.apply_redactions(**ayar)
+    finally:
+        for x in bekleyen:
+            doc.xref_set_key(x, "Subtype", "/Redact")
+
+
 def yazilari_sil(page, satir_listesi):
     """Satırların yalnız yazısını siler; arka plan, çizgi ve resimler kalır."""
+    kutular = []
     for l in satir_listesi:
         r = pymupdf.Rect(l["bbox"])
         dx, dy = l["dir"]
@@ -108,9 +152,9 @@ def yazilari_sil(page, satir_listesi):
             r += (0, r.height * 0.15, 0, -r.height * 0.15)
         else:
             r += (r.width * 0.15, 0, -r.width * 0.15, 0)
-        page.add_redact_annot(r, fill=False)
-    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
-                          text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+        kutular.append(r)
+    _karartma_uygula(page, kutular, False, images=pymupdf.PDF_REDACT_IMAGE_NONE,
+                     graphics=pymupdf.PDF_REDACT_LINE_ART_NONE, text=pymupdf.PDF_REDACT_TEXT_REMOVE)
 
 
 def donusmus(nokta, kx=0, ky=0, olcek=1, merkez=(0, 0)):
@@ -122,12 +166,15 @@ def donusmus(nokta, kx=0, ky=0, olcek=1, merkez=(0, 0)):
 def satirlari_donustur(page, satir_listesi, kx=0, ky=0, olcek=1, merkez=(0, 0)):
     """Satırları kx, ky kadar kaydırır ve merkeze göre olcek kadar büyütür/küçültür. Her parça kendi yerine
     göre, kendi biçimiyle yazılır; yazı boyutu da olcek ile çarpılır."""
+    gorunmez_denetle(satir_listesi)
+    satirlari_denetle(satir_listesi)  # silmeden önce
     yazilari_sil(page, satir_listesi)
     satirlari_yaz(page, satir_listesi, kx, ky, olcek, merkez)
 
 
 def satirlari_yaz(page, satir_listesi, kx=0, ky=0, olcek=1, merkez=(0, 0)):
     """Satırları (başka sayfadan da olabilir) kendi biçimleriyle kx, ky kaydırılmış olarak yazar: kopyala-yapıştır."""
+    satirlari_denetle(satir_listesi)
     for l in satir_listesi:
         dx, dy = l["dir"]
         aci = round(math.degrees(math.atan2(-dy, dx)) / 90) * 90 % 360
@@ -178,6 +225,10 @@ def satir_degistir(page, l, yeni, hiza=0):
     s0 = l["spans"][0]
     r = pymupdf.Rect(l["bbox"])
     dx, dy = l["dir"]
+    gorunmez_denetle([l])
+    if yeni:  # silmeden önce: yeni yazının her harfi yazılabiliyor mu
+        for i, metin in yeni_parcalar(l, yeni):
+            harf_denetle(metin, benzer_font(l["spans"][i]["font"], l["spans"][i]["flags"])[1])
     engeller = sag_engeller(page, l)  # silmeden önce: satırın sağındaki yazılar ve tablo çizgileri
     yazilari_sil(page, [l])
     if not yeni:
@@ -294,6 +345,8 @@ def kendine_ayir(page, xref):
     """Resim başka sayfalarda da kullanılıyorsa (aynı imza iki sayfada, her sayfadaki logo) bu sayfayı
     resmin kendi kopyasına bağlar; böylece taşıma/silme yalnız bu sayfayı etkiler. Kullanılacak xref'i döner."""
     doc = page.parent
+    if sum(i["xref"] == xref for i in page.get_image_info(xrefs=True)) > 1:  # silme hepsini birden silerdi
+        raise ValueError("Bu resim sayfada birden çok yerde kullanılıyor; biri tek başına değiştirilemez.")
     if resim_kullanimi(doc, xref) <= 1:
         return xref
     adlar = [r[7] for r in page.get_images(full=True) if r[0] == xref]
@@ -481,22 +534,56 @@ def not_bul(page, nokta):
 
 def karart(page, rects):
     """Kutulardaki her şeyi KALICI siler ve siyah boyar: yazı, resim pikselleri, çizimler,
-    üstteki notlar ve form alanları. Sayfa genelinde bekleyen başka karartma işaretlerini de uygular."""
+    üstteki notlar ve form alanları."""
     rects = [pymupdf.Rect(r) for r in rects]
     degen = lambda r: any(r.intersects(k) for k in rects)
     for w in [w.xref for w in page.widgets() if degen(w.rect)]:
         page.delete_widget(page.load_widget(w))
     for a in [a.xref for a in page.annots() if degen(a.rect) and a.type[0] != pymupdf.PDF_ANNOT_REDACT]:
         page.delete_annot(page.load_annot(a))
-    for r in rects:
-        page.add_redact_annot(r, fill=(0, 0, 0))
-    page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
-                          graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED,
-                          text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+    _karartma_uygula(page, rects, (0, 0, 0), images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                     graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED, text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+
+
+def _desen(metin):
+    return re.compile(r"\s+".join(re.escape(k) for k in metin.split()), re.IGNORECASE)
+
+
+def gizli_yerler(doc, metin):
+    """Yazının sayfa yüzeyi dışında geçtiği yerler: {"notlar": [(sayfa, xref)], "alanlar": [(sayfa, xref)],
+    "yer_imleri": [sıra], "bilgi": [belge bilgisi anahtarı], "xmp": bool}."""
+    d = _desen(metin)
+    gecer = lambda v: isinstance(v, str) and bool(d.search(v))
+    notlar, alanlar = [], []
+    for i, s in enumerate(doc):
+        notlar += [(i, a.xref) for a in s.annots() if a.type[1] != "Popup" and any(map(gecer, a.info.values()))]
+        alanlar += [(i, w.xref) for w in s.widgets() if gecer(w.field_value)]
+    xmp = doc.xref_xml_metadata()
+    tur, deger = doc.xref_get_key(-1, "Info")
+    x = int(deger.split()[0]) if tur == "xref" else 0
+    return {"notlar": notlar, "alanlar": alanlar,
+            "yer_imleri": [k for k, b in enumerate(doc.get_toc()) if gecer(b[1])],
+            "bilgi": [(x, k) for k in (doc.xref_get_keys(x) if x else ()) if gecer(doc.xref_get_key(x, k)[1])],
+            "xmp": bool(xmp) and doc.xref_is_stream(xmp) and gecer(doc.get_xml_metadata())}
 
 
 def metni_karart(doc, metin):
-    """Belgedeki tüm geçişleri karartır, kaç tane olduğunu döner."""
+    """Belgedeki tüm geçişleri kalıcı siler: sayfadaki yazı karartılır; yazıyı içeren notlar, form alanları ve belge
+    bilgileri silinir, yer imi başlığında ■■■ olur. Sayfada karartılan yer sayısını döner."""
+    g = gizli_yerler(doc, metin)
+    for i, x in g["notlar"]:  # içeriği değiştirmek yetmez: notta aynı yazının biçimli kopyası da (RC) durabilir
+        s = doc[i]
+        s.delete_annot(s.load_annot(x))
+    for i, x in g["alanlar"]:  # kutuya sığmayan / görünmeyen değeri sayfa araması bulamaz
+        s = doc[i]
+        s.delete_widget(s.load_widget(x))
+    toc = doc.get_toc()
+    for k in g["yer_imleri"]:
+        doc.set_toc_item(k, title=_desen(metin).sub("■■■", toc[k][1]))
+    for x, k in g["bilgi"]:
+        doc.xref_set_key(x, k, "null")
+    if g["xmp"] or g["bilgi"]:
+        doc.del_xml_metadata()
     bulunan = ara(doc, metin)
     for i in sorted({i for i, _ in bulunan}):
         karart(doc[i], [r for j, r in bulunan if j == i])
@@ -576,8 +663,8 @@ def form_alani_ekle(doc, page, tur, rect, ad, secim=None):
 
 def degistir(page, rect, metin, boyut=11, hiza=0):
     """Alandaki her şeyi gerçekten siler (beyaz), yerine yeni metni yazar."""
-    page.add_redact_annot(rect, fill=(1, 1, 1))
-    page.apply_redactions()
+    harf_denetle(metin)
+    _karartma_uygula(page, [rect], (1, 1, 1))
     if metin:
         return yazi_ekle(page, rect, metin, boyut, hiza=hiza)
     return boyut
@@ -658,18 +745,24 @@ def bol(doc, parcalar, klasor, ad):
 
 
 def birlestir(kaynaklar, cikti):
-    """kaynaklar: dosya yolları ya da açık belgeler, bu sırayla tek dosyada birleşir. Toplam sayfa sayısını döner."""
-    yeni = pymupdf.open()
+    """kaynaklar: dosya yolları ya da açık belgeler, bu sırayla tek dosyada birleşir. Yer imleri de taşınır. Toplam sayfa sayısını döner."""
+    yeni, toc = pymupdf.open(), []
     try:
         for k in kaynaklar:
             d = k if isinstance(k, pymupdf.Document) else pymupdf.open(k)
             try:
                 if d.is_encrypted:  # şifresi açılmamış (açık belgede şifre girildiyse False olur)
                     raise ValueError(f"{os.path.basename(d.name or 'belge')} şifreli; önce şifresini açıp kaydedin.")
+                kayma, seviye = yeni.page_count, 0
+                for sv, baslik, sayfa in d.get_toc():
+                    seviye = min(sv, seviye + 1)  # bozuk belgede seviye atlayabilir; set_toc kabul etmez
+                    toc.append([seviye, baslik, sayfa + kayma if sayfa > 0 else -1])
                 yeni.insert_pdf(d)
             finally:
                 if d is not k:
                     d.close()
+        if toc:
+            yeni.set_toc(toc)
         guvenli_kaydet(yeni, cikti)
         return yeni.page_count
     finally:
@@ -806,6 +899,11 @@ def yazdir(doc, yazici, sayfalar, kopya=1, ad="Polat PDF", dpi=300, dosya=None, 
         dc.DeleteDC()
 
 
+def imzali_mi(doc):
+    """Belgede e-imza var mı (kaydedince geçersiz olur)."""
+    return doc.get_sigflags() > 0  # form yoksa -1
+
+
 def guvenli_kaydet(doc, yol, **ayar):
     """Önce geçici dosyaya yazar, sonra yerine koyar: yarıda kalan kayıt dosyayı bozmaz.
     Açık dosyanın üstüne kaydediliyorsa geçici dosyanın yolunu döner; çağıran doc'u kapatıp yerine koyar.
@@ -841,7 +939,12 @@ def sikistir(doc, yol, seviye="orta", sifre=None):
     import io
     from PIL import Image
     dpi, kalite = {"az": (200, 85), "orta": (150, 75), "cok": (100, 60)}[seviye]
-    kopya = goruntuden_ac(anlik_goruntu(doc), sifre)
+    veri = anlik_goruntu(doc)
+    kopya = goruntuden_ac(veri, sifre)
+    # garbage=4 belgenin iç numaralarını değiştirir: normal kayıt boyutu açık belgede değil, kopyada ölçülür
+    once = len(kopya.tobytes(garbage=4, deflate=True, encryption=pymupdf.PDF_ENCRYPT_KEEP))
+    kopya.close()
+    kopya = goruntuden_ac(veri, sifre)
     try:  # shortcut: PyMuPDF rewrite_images bu sürümde resimlere dokunmuyor; elle küçültülüp JPEG yapılır
         gorulen = set()
         for s in kopya:
@@ -864,7 +967,6 @@ def sikistir(doc, yol, seviye="orta", sifre=None):
                 im.save(b, "JPEG", quality=kalite, optimize=True)
                 if b.tell() < bilgi["size"]:  # yalnızca gerçekten küçülürse değiştir
                     s.replace_image(x, stream=b.getvalue())
-        once = len(doc.tobytes(garbage=4, deflate=True, encryption=pymupdf.PDF_ENCRYPT_KEEP))  # normal kayıt boyutu
         guvenli_kaydet(kopya, yol, clean=True, use_objstms=1)
     finally:
         kopya.close()
@@ -1034,7 +1136,6 @@ def kelimeleri_satirla(kelimeler):
 def hucre_degeri(metin):
     """'9.200,00' / '-1.234,5' / '56,15' → sayı (Excel'de hesaplanabilsin); vergi no, tarih, 0'la başlayan
     numaralar ve diğer her şey yazı olarak kalır."""
-    import re
     m = (metin or "").strip()
     if re.fullmatch(r"-?\d{1,3}(\.\d{3})+(,\d+)?|-?\d+,\d+", m):
         return float(m.replace(".", "").replace(",", "."))
@@ -1172,9 +1273,22 @@ def kaydet_ve_ac(doc, yol, sifre=None, **ayar):
 
 # ---------- kendi kendini deneme ----------
 def test():
+    with tempfile.TemporaryDirectory() as klasor:
+        _test(klasor)
+    print("Tüm testler geçti.")
+
+
+def _hata_verir(islev, *a):
+    try:
+        islev(*a)
+    except ValueError:
+        return True
+    return False
+
+
+def _test(klasor):
     tr = "ğüşİıç Öde"
     metin = lambda s: s.get_text().replace("\xa0", " ")  # PyMuPDF boşluğu bölünmez boşluk olarak okuyor
-    klasor = tempfile.mkdtemp()
     doc = pymupdf.open()
     for i in range(3):
         doc.new_page()
@@ -1535,7 +1649,83 @@ def test():
         assert a.getpixel((124, 150)) > 200, "kaşe çizgisi kayboldu"
     finally:
         shutil.rmtree(k, ignore_errors=True)
-    print("Tüm testler geçti.")
+
+    # 1.2.9: her yerde karart — not, taşan form değeri, yer imi, belge bilgisi ve XMP'de de kalmamalı
+    for gizli in ("12345678901", "Şükrü Işık"):
+        doc = pymupdf.open()
+        s = doc.new_page()
+        yazi_ekle(s, pymupdf.Rect(70, 80, 400, 110), "Ad " + gizli)
+        not_ekle(s, pymupdf.Point(300, 300), "not " + gizli)
+        not_ekle(s, pymupdf.Point(300, 400), "KALANNOT")
+        w = pymupdf.Widget()
+        w.field_type, w.field_name, w.rect = pymupdf.PDF_WIDGET_TYPE_TEXT, "f", pymupdf.Rect(70, 240, 90, 260)
+        w.field_value = "uzun bir değer " * 5 + gizli
+        s.add_widget(w)
+        doc.set_toc([[1, "Dosya " + gizli, 1], [2, "Alt", 1]])
+        doc.set_metadata({"title": "T " + gizli, "author": "KALANYAZAR"})
+        doc.set_xml_metadata(f"<x>{gizli}</x>")
+        bicimler = [gizli.encode("utf-8"), gizli.encode("utf-16-be")]
+        ham = lambda: goruntuden_ac(anlik_goruntu(doc)).tobytes(garbage=4, deflate=False, expand=255)
+        assert any(icinde(ham(), b) for b in bicimler), "kontrol: önce bulunmalı"
+        assert metni_karart(doc, gizli.lower() if gizli.isdigit() else gizli) == 1
+        assert not any(icinde(ham(), b) for b in bicimler), gizli
+        doc = pymupdf.open("pdf", ham())
+        assert [b[:2] for b in doc.get_toc()] == [[1, "Dosya ■■■"], [2, "Alt"]], doc.get_toc()
+        assert [a.info["content"] for a in doc[0].annots()] == ["KALANNOT"] and doc.metadata["author"] == "KALANYAZAR"
+
+    # başkasının bekleyen karartma işareti: yazı düzenlenince uygulanmaz, işaret durur
+    doc = pymupdf.open()
+    s = doc.new_page()
+    s.insert_text((72, 100), "duzenlenecek")
+    s.insert_text((72, 400), "ISARETLI")
+    s.add_redact_annot(pymupdf.Rect(60, 385, 300, 410))
+    satir_degistir(s, satir_bul(s, pymupdf.Point(80, 97)), "yeni")
+    degistir(s, pymupdf.Rect(60, 200, 200, 230), "beyaz")
+    karart(s, [pymupdf.Rect(60, 500, 200, 530)])
+    assert "ISARETLI" in s.get_text() and [a.type[1] for a in s.annots()] == ["Redact"]
+
+    # yazı tipinde olmayan harf: işlem yapılmaz, yazı kaybolmaz; Türkçe ve simgeler serbest
+    s = doc.new_page()
+    s.insert_text((72, 100), "品名 No 5", fontname="china-s", fontsize=14)
+    l = satir_bul(s, pymupdf.Point(80, 96))
+    assert _hata_verir(satirlari_donustur, s, [l], 0, 100) and _hata_verir(satirlari_yaz, s, [l])
+    assert _hata_verir(satir_degistir, s, l, "品名 No 6") and "品名" in metin(s)
+    assert _hata_verir(degistir, s, pymupdf.Rect(60, 80, 300, 110), "品") and "品名" in metin(s)
+    harf_denetle("ğüşıöçİ € • — “x” №\t\xa0")
+
+    # görünmez OCR yazısı taşınamaz / düzenlenemez, silinebilir
+    s = doc.new_page()
+    s.insert_text((72, 100), "gorunmez", render_mode=3)
+    l = satirlar(s)[0]
+    assert _hata_verir(satirlari_donustur, s, [l], 0, 50) and _hata_verir(satir_degistir, s, l, "x")
+    yazilari_sil(s, [l])
+    assert not satirlar(s)
+
+    # aynı resim sayfada iki kez: biri değiştirilemez, ikisi de durur
+    s = doc.new_page()
+    x = s.insert_image(pymupdf.Rect(50, 50, 150, 120), stream=png_baytlari(foto))
+    s.insert_image(pymupdf.Rect(300, 500, 400, 570), xref=x)
+    assert _hata_verir(resmi_yerlestir, s, x, pymupdf.Rect(60, 60, 160, 130)) and _hata_verir(resmi_sil, s, x)
+    assert len(resimler(s)) == 2
+
+    # sıkıştırma açık belgenin iç numaralarını değiştirmemeli
+    doc.set_xml_metadata("<x>1</x>")
+    sikistir(doc, os.path.join(klasor, "kucuk.pdf"))
+    assert doc.get_xml_metadata() == "<x>1</x>"
+
+    # e-imza bayrağı
+    assert not imzali_mi(doc)
+    doc.xref_set_key(doc.pdf_catalog(), "AcroForm", "<</SigFlags 3/Fields[]>>")
+    assert imzali_mi(doc)
+
+    # birleştirince yer imleri sayfa kaydırmasıyla gelir
+    a = pymupdf.open()
+    a.new_page(), a.new_page()
+    a.set_toc([[1, "Bolum", 2], [2, "Alt", -1]])
+    y = os.path.join(klasor, "toc.pdf")
+    birlestir([a, a], y)
+    with pymupdf.open(y) as p:
+        assert p.get_toc() == [[1, "Bolum", 2], [2, "Alt", -1], [1, "Bolum", 4], [2, "Alt", -1]], p.get_toc()
 
 
 if __name__ == "__main__":

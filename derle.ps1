@@ -6,6 +6,14 @@ Set-Location $PSScriptRoot
 $surum = (Get-Content surum.txt -Raw).Trim()
 if ($Yayinla -and (git status --porcelain)) { throw "Kaydedilmemiş (commit edilmemiş) değişiklik var; önce commit edin" }
 
+# ortam requirements.txt ile aynı mı (başka sürüm paketi büyütüyor / bozuyor), testler geçiyor mu
+python -c "import sys, tkinter, importlib.metadata as m; h=[a.strip() for a in open('requirements.txt', encoding='utf-8') if '==' in a]; f=[a for a in h if m.version(a.split('==')[0]) != a.split('==')[1]]; sys.exit(0 if sys.version_info[:2] == (3, 10) and tkinter.TkVersion == 8.6 and not f else 'Python %s, Tk %s, farkli: %s' % (sys.version.split()[0], tkinter.TkVersion, f))"
+if ($LASTEXITCODE) { throw "Ortam uygun degil: Python 3.10, Tk 8.6 ve requirements.txt gerekli" }
+foreach ($t in @("pdf_islemleri.py", "guncelleme.py", "test_arayuz.py")) {
+    python $t
+    if ($LASTEXITCODE) { throw "Test basarisiz: $t" }
+}
+
 # her boyut ayrı çizilir: 40 px altı logo daha kalın/sade (büyükten küçültmek görev çubuğunda bulanık olurdu)
 python -c "import tema; b=[256,128,64,48,32,24,16]; r=[tema.logo(s) for s in b]; r[0].save('polatpdf.ico', sizes=[(s,s) for s in b], append_images=r[1:])"
 if ($LASTEXITCODE) { throw "Simge yapılamadı" }

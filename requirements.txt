@@ -1,0 +1,9 @@
+# Yayın ortamı: Python 3.10 + Tk 8.6. derle.ps1 bu sürümleri denetler.
+pymupdf==1.28.2
+pillow==12.3.0
+fonttools==4.65.0
+openpyxl==3.1.5
+numpy==2.2.6
+pywin32==312
+tkinterdnd2==0.7.0
+pyinstaller==6.22.3
