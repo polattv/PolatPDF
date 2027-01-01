@@ -550,20 +550,27 @@ def _desen(metin):
 
 
 def gizli_yerler(doc, metin):
-    """Yazının sayfa yüzeyi dışında geçtiği yerler: {"notlar": [(sayfa, xref)], "alanlar": [(sayfa, xref)],
-    "yer_imleri": [sıra], "bilgi": [belge bilgisi anahtarı], "xmp": bool}."""
+    """Yazının sayfa yüzeyi dışında geçtiği yerler: {"notlar": [(sayfa, xref)], "yazarlar": [xref],
+    "alanlar": [(sayfa, xref)], "yer_imleri": [sıra], "bilgi": [belge bilgisi anahtarı], "xmp": bool}."""
     d = _desen(metin)
     gecer = lambda v: isinstance(v, str) and bool(d.search(v))
-    notlar, alanlar = [], []
+    notlar, yazarlar, alanlar = [], [], []
     for i, s in enumerate(doc):
-        notlar += [(i, a.xref) for a in s.annots() if a.type[1] != "Popup" and any(map(gecer, a.info.values()))]
+        for a in s.annots():
+            if a.type[1] == "Popup":
+                continue
+            if gecer(a.info.get("content")) or gecer(a.info.get("subject")):
+                notlar.append((i, a.xref))
+            elif gecer(a.info.get("title")):  # yalnız yazarı eşleşen işaret silinmez
+                yazarlar.append(a.xref)
         alanlar += [(i, w.xref) for w in s.widgets() if gecer(w.field_value)]
     xmp = doc.xref_xml_metadata()
     tur, deger = doc.xref_get_key(-1, "Info")
     x = int(deger.split()[0]) if tur == "xref" else 0
-    return {"notlar": notlar, "alanlar": alanlar,
+    return {"notlar": notlar, "yazarlar": yazarlar, "alanlar": alanlar,
             "yer_imleri": [k for k, b in enumerate(doc.get_toc()) if gecer(b[1])],
-            "bilgi": [(x, k) for k in (doc.xref_get_keys(x) if x else ()) if gecer(doc.xref_get_key(x, k)[1])],
+            "bilgi": [(x, k) for k in (doc.xref_get_keys(x) if x else ())
+                      if k not in ("CreationDate", "ModDate") and gecer(doc.xref_get_key(x, k)[1])],
             "xmp": bool(xmp) and doc.xref_is_stream(xmp) and gecer(doc.get_xml_metadata())}
 
 
@@ -574,6 +581,16 @@ def metni_karart(doc, metin):
     for i, x in g["notlar"]:  # içeriği değiştirmek yetmez: notta aynı yazının biçimli kopyası da (RC) durabilir
         s = doc[i]
         s.delete_annot(s.load_annot(x))
+    for x in g["yazarlar"]:
+        doc.xref_set_key(x, "T", "null")
+    for _, x in g["alanlar"]:  # birkaç kutulu ortak alanda değer üst alanda durur, kutuyla birlikte silinmez
+        for _ in range(32):  # sınır: bozuk belgede üst alanlar birbirini gösterebilir
+            tur, deger = doc.xref_get_key(x, "Parent")
+            if tur != "xref":
+                break
+            x = int(deger.split()[0])
+            for k in ("V", "DV", "RV"):
+                doc.xref_set_key(x, k, "null")
     for i, x in g["alanlar"]:  # kutuya sığmayan / görünmeyen değeri sayfa araması bulamaz
         s = doc[i]
         s.delete_widget(s.load_widget(x))
@@ -900,8 +917,9 @@ def yazdir(doc, yazici, sayfalar, kopya=1, ad="Polat PDF", dpi=300, dosya=None, 
 
 
 def imzali_mi(doc):
-    """Belgede e-imza var mı (kaydedince geçersiz olur)."""
-    return doc.get_sigflags() > 0  # form yoksa -1
+    """Belgede atılmış e-imza var mı (kaydedince geçersiz olur). Boş imza alanı sayılmaz."""
+    return doc.get_sigflags() > 0 and any(doc.xref_get_key(x, k)[0] == "array" for x in range(1, doc.xref_length())
+                                          for k in ("ByteRange", "V/ByteRange"))
 
 
 def guvenli_kaydet(doc, yol, **ayar):
@@ -1019,6 +1037,7 @@ def _gorunur_kutuya_yaz(page, x0, y0, x1, y1, metin, boyut, hiza, renk=(0.25, 0.
 def ust_alt_bilgi(doc, sayfalar=None, filigran="", ust="", alt="", numara="", boyut=10, filigran_opaklik=0.15):
     """Seçili (yoksa bütün) sayfalara çapraz filigran, üst bilgi, alt bilgi ve sayfa numarası basar.
     numara: '' yok, ya da '{n}' / 'Sayfa {n} / {N}' gibi biçim (sağ alta yazılır)."""
+    harf_denetle(filigran + ust + alt)
     hedef = hedef_listesi(doc.page_count, sayfalar)
     font = pymupdf.Font(fontfile=YAZI_TIPI)
     for i in hedef:
@@ -1673,6 +1692,41 @@ def _test(klasor):
         assert [b[:2] for b in doc.get_toc()] == [[1, "Dosya ■■■"], [2, "Alt"]], doc.get_toc()
         assert [a.info["content"] for a in doc[0].annots()] == ["KALANNOT"] and doc.metadata["author"] == "KALANYAZAR"
 
+    # tarih ve yazar eşleşmesi ilgisiz işareti sildirmez; yazar adı yine de dosyada kalmaz
+    doc = pymupdf.open()
+    s = doc.new_page()
+    s.insert_text((72, 100), "Fatura")
+    a = vurgula(s, pymupdf.Rect(70, 85, 200, 105))
+    a.set_info(title="Ahmet Yazar", creationDate="D:20260101120000", modDate="D:20260101120000")
+    a.update()
+    doc.set_metadata({"creationDate": "D:20260101120000"})
+    metni_karart(doc, "2026")
+    assert len(list(doc[0].annots())) == 1 and "2026" in doc.metadata["creationDate"]
+    metni_karart(doc, "Ahmet Yazar")
+    assert len(list(doc[0].annots())) == 1
+    ham = goruntuden_ac(anlik_goruntu(doc)).tobytes(garbage=4, deflate=False, expand=255)
+    assert not icinde(ham, b"Ahmet Yazar")
+
+    # iki kutulu ortak form alanı: değer üst alanda durur, orada da kalmamalı
+    doc = pymupdf.open()
+    s = doc.new_page()
+    for n in (1, 2):
+        form_alani_ekle(doc, s, "metin", pymupdf.Rect(50, 50 * n, 250, 50 * n + 20), f"k{n}")
+    kutular = [w.xref for w in s.widgets()]
+    ust = doc.get_new_xref()
+    doc.update_object(ust, "<</FT/Tx/T(ortak)/V(GIZLIORTAK)/DV(GIZLIORTAK)/Kids[%d 0 R %d 0 R]>>" % tuple(kutular))
+    for x in kutular:
+        for k, v in (("Parent", f"{ust} 0 R"), ("V", "null"), ("T", "null"), ("FT", "null")):
+            doc.xref_set_key(x, k, v)
+    tur, deger = doc.xref_get_key(doc.pdf_catalog(), "AcroForm")
+    yer = (int(deger.split()[0]), "Fields") if tur == "xref" else (doc.pdf_catalog(), "AcroForm/Fields")
+    doc.xref_set_key(*yer, f"[{ust} 0 R]")
+    doc = pymupdf.open("pdf", doc.tobytes())
+    assert [w.field_value for w in doc[0].widgets()] == ["GIZLIORTAK"] * 2
+    metni_karart(doc, "GIZLIORTAK")
+    ham = goruntuden_ac(anlik_goruntu(doc)).tobytes(garbage=4, deflate=False, expand=255)
+    assert not icinde(ham, b"GIZLIORTAK") and not list(doc[0].widgets())
+
     # başkasının bekleyen karartma işareti: yazı düzenlenince uygulanmaz, işaret durur
     doc = pymupdf.open()
     s = doc.new_page()
@@ -1716,7 +1770,10 @@ def _test(klasor):
     # e-imza bayrağı
     assert not imzali_mi(doc)
     doc.xref_set_key(doc.pdf_catalog(), "AcroForm", "<</SigFlags 3/Fields[]>>")
+    assert not imzali_mi(doc)  # boş imza alanı imza değildir
+    doc.update_object(doc.get_new_xref(), "<</Type/Sig/ByteRange[0 1 2 3]>>")
     assert imzali_mi(doc)
+    assert _hata_verir(ust_alt_bilgi, doc, None, "样本")
 
     # birleştirince yer imleri sayfa kaydırmasıyla gelir
     a = pymupdf.open()

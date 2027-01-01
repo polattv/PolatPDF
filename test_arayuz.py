@@ -131,6 +131,7 @@ assert not u.degisiklik(engel) and sorular and "YARIM" not in u.doc[0].get_text(
 
 # ---------- e-imzalı belge: sormadan kaydetmez ----------
 u.doc.xref_set_key(u.doc.pdf_catalog(), "AcroForm", "<</SigFlags 3/Fields[]>>")
+u.doc.update_object(u.doc.get_new_xref(), "<</Type/Sig/ByteRange[0 1 2 3]>>")
 with open(yol, "rb") as f:
     once = f.read()
 sorular.clear()

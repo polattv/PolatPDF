@@ -2893,7 +2893,7 @@ class Uygulama:
                  "Karart aracıyla elle karartın." if taranmis else "")
         yerler = [f"{k} {ad}" for k, ad in (
             (n, "yerde sayfada (karartılır)"), (len(g["notlar"]), "not / işaret (silinir)"),
-            (len(g["alanlar"]), "form alanı (silinir)"), (len(g["yer_imleri"]), "yer imi (başlıkta ■■■ olur)"),
+            (len(g["yazarlar"]), "işaretin yazar adı (yalnız ad silinir)"), (len(g["alanlar"]), "form alanı (silinir)"), (len(g["yer_imleri"]), "yer imi (başlıkta ■■■ olur)"),
             (len(g["bilgi"]) + g["xmp"], "belge bilgisi (silinir)")) if k]
         if not yerler:
             return messagebox.showinfo("Bulunamadı", f"“{metin}” belgede bulunamadı.{uyari}")
